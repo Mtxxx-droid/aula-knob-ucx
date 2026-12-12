@@ -1,8 +1,9 @@
 -- knob.lua —— 狼蛛 F3298（带屏三模，F98 Pro 家族）旋钮全局控制 RME UCX（2026-12-12 改版）
 -- 旋转：任何前台软件下都只调 TotalMix 硬件输出 AN 1/2 推子（外置音箱）
--- 例外：Cubase 在前台时点一下波浪号键（数字键左边 ` 键）进入时间线模式，
---       转旋钮＝小键盘加/减号走 Cubase 时间线；停转几秒自动恢复调音箱。
---       （实测按住波浪号时旋钮信号进不了电脑，故用点按锁存、不用一直按住。）
+-- 例外：Cubase 在前台时点一下波浪号键（数字键左边 ` 键）开关时间线模式
+--       （点一下开、再点一下关，屏幕提示），开时转旋钮＝小键盘加/减号
+--       走 Cubase 时间线（一格连发多次、转得越快步子越大），关时调音箱。
+--       （实测按住波浪号时旋钮信号进不了电脑，故用点按开关、不用一直按住。）
 -- 按下：48V 常开，切换 Mic 2 增益 0/30 dB（即时开/关麦，屏幕显开/关）
 -- 通道：Hammerspoon 拦截旋钮的系统音量键信号，经 OSC(UDP 7001) 发给
 -- TotalMix FX；回送(9001)由 muse-exec/osc-state.py 小进程收包，状态写
@@ -166,30 +167,45 @@ local function frontIsCubase()
   local bid = app and app:bundleID() or ""
   return bid:sub(1, 20) == "com.steinberg.cubase" or bid:lower():find("cubase", 1, true) ~= nil
 end
-local TIMELINE_ARM_SEC = 5 -- 点波浪号后时间线模式保持秒数，每转一格续期
+-- 时间线模式是明确开关：点一下波浪号开、再点一下关，不自动过期，
+-- 状态只由点按决定（旧版点按锁存 5 秒＋续期，用户反馈切不掉、状态不稳）。
 local function timelineArmed()
-  return state.tildeHeld
-    or hs.timer.secondsSinceEpoch() < (state.timelineUntil or 0)
+  return state.timelineMode == true
 end
 local function turnTimeline(dir)
   local kc = dir > 0 and 69 or 78 -- 小键盘加号 / 减号（Cubase 时间线快捷键）
-  hs.eventtap.event.newKeyEvent({}, kc, true):post()
-  hs.eventtap.event.newKeyEvent({}, kc, false):post()
-  state.timelineUntil = hs.timer.secondsSinceEpoch() + TIMELINE_ARM_SEC
-  knobLog("timeline " .. (dir > 0 and "pad+" or "pad-"))
+  -- 一下加/减号位移太小：一格连发多次，慢转小步定位、快转大步赶路。
+  local now = hs.timer.secondsSinceEpoch()
+  if now - (state.lastTimelineAt or 0) < 0.12 then
+    state.timelineStreak = math.min((state.timelineStreak or 0) + 1, 9)
+  else
+    state.timelineStreak = 0
+  end
+  state.lastTimelineAt = now
+  local repeats = 6 + state.timelineStreak * 2 -- 慢转 6 下/格，快转最高 24 下/格
+  for _ = 1, repeats do
+    hs.eventtap.event.newKeyEvent({}, kc, true):post()
+    hs.eventtap.event.newKeyEvent({}, kc, false):post()
+  end
+  knobLog("timeline " .. (dir > 0 and "pad+" or "pad-") .. " x" .. repeats)
 end
 local function onTildeKey(event)
   if event:getKeyCode() ~= 50 then return false end
   local t = event:getType()
   if t == hs.eventtap.event.types.keyDown then
-    if frontIsCubase() then
-      if not state.tildeHeld then hud("时间线模式 · 转旋钮") end
-      state.tildeHeld = true
-      state.timelineUntil = hs.timer.secondsSinceEpoch() + TIMELINE_ARM_SEC
-      knobLog("tilde arm timeline")
-      return true -- 吞掉，不让 ` 进 Cubase
+    if not frontIsCubase() then return false end
+    -- 按住不放的自动重复不算点按，防开关被连环翻转
+    local p = hs.eventtap.event.properties
+    if p.keyboardEventAutorepeat
+        and event:getProperty(p.keyboardEventAutorepeat) == 1 then
+      return true
     end
-    return false
+    state.timelineMode = not state.timelineMode
+    state.tildeHeld = true
+    hud(state.timelineMode and "时间线模式 开 · 转旋钮走时间线"
+      or "时间线模式 关 · 旋钮调音箱")
+    knobLog("tilde toggle timelineMode=" .. tostring(state.timelineMode))
+    return true -- 吞掉，不让 ` 进 Cubase
   elseif t == hs.eventtap.event.types.keyUp then
     if state.tildeHeld then
       state.tildeHeld = false
