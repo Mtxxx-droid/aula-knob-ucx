@@ -1,5 +1,7 @@
 -- knob.lua —— 狼蛛 F3298（带屏三模，F98 Pro 家族）旋钮全局控制 RME UCX（2026-12-12 改版）
 -- 旋转：任何前台软件下都只调 TotalMix 硬件输出 AN 1/2 推子（外置音箱）
+-- 例外：Cubase 在前台时按住波浪号键（数字键左边 ` 键）再转旋钮
+--       ＝左右方向键走 Cubase 时间线（播放头），松开恢复调音箱。
 -- 按下：48V 常开，切换 Mic 2 增益 0/30 dB（即时开/关麦，屏幕显开/关）
 -- 通道：Hammerspoon 拦截旋钮的系统音量键信号，经 OSC(UDP 7001) 发给
 -- TotalMix FX；回送(9001)由 muse-exec/osc-state.py 小进程收包，状态写
@@ -22,7 +24,7 @@ local OSC_HOST, OSC_SEND_PORT = "127.0.0.1", 7001
 local VOL_MAX = 0.817204   -- AN1/2 推子 0 dB 对应的 OSC 值，上限钳在这里防爆音
 local DB_STEP = 1.5        -- 每格 1.5 dB（按 dB 步进，全程手感均匀）
 
-local state = { vol = nil, phantom = nil, bus = nil, lastSetAt = 0, phantomSetAt = 0, gain = nil, gainSetAt = 0 }
+local state = { vol = nil, phantom = nil, bus = nil, lastSetAt = 0, phantomSetAt = 0, gain = nil, gainSetAt = 0, tildeHeld = false }
 local GAIN_ON = 30 / 65 -- Mic2 增益 30 dB 对应的 OSC 值（实测 micgain2=0.461538）
 
 local function readStateFile()
@@ -156,6 +158,41 @@ hs.timer.doAfter(1.2, function()
   end)
 end)
 
+-- 波浪号键（`，keyCode 50）作修饰键：Cubase 在前台时按住它转旋钮走时间线。
+-- 只在 Cubase 前台时吞掉这个键，其他软件里它照常打字。
+local function frontIsCubase()
+  local app = hs.application.frontmostApplication()
+  local bid = app and app:bundleID() or ""
+  return bid:sub(1, 20) == "com.steinberg.cubase" or bid:lower():find("cubase", 1, true) ~= nil
+end
+local function turnTimeline(dir)
+  local k = dir > 0 and "right" or "left"
+  hs.eventtap.event.newKeyEvent({}, k, true):post()
+  hs.eventtap.event.newKeyEvent({}, k, false):post()
+  knobLog("timeline " .. k)
+end
+local function onTildeKey(event)
+  if event:getKeyCode() ~= 50 then return false end
+  local t = event:getType()
+  if t == hs.eventtap.event.types.keyDown then
+    if frontIsCubase() then
+      state.tildeHeld = true
+      return true -- 吞掉，不让 ` 进 Cubase
+    end
+    return false
+  elseif t == hs.eventtap.event.types.keyUp then
+    if state.tildeHeld then
+      state.tildeHeld = false
+      return true
+    end
+    return false
+  end
+  return false
+end
+_G.KNOB_TILDE_TAP = hs.eventtap.new(
+  { hs.eventtap.event.types.keyDown, hs.eventtap.event.types.keyUp }, onTildeKey)
+_G.KNOB_TILDE_TAP:start()
+
 local function onSystemKey(event)
   local sk = event:systemKey()
   if not sk or not sk.key then
@@ -170,7 +207,10 @@ local function onSystemKey(event)
     return false
   end
   if sk.down then
-    if k == "SOUND_UP" then turnVolume(1)
+    if (k == "SOUND_UP" or k == "SOUND_DOWN")
+        and state.tildeHeld and frontIsCubase() then
+      turnTimeline(k == "SOUND_UP" and 1 or -1)
+    elseif k == "SOUND_UP" then turnVolume(1)
     elseif k == "SOUND_DOWN" then turnVolume(-1)
     else pressPhantom() end
   end
