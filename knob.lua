@@ -39,9 +39,9 @@ local function readStateFile()
         state.phantom = tonumber(v)
       end
     elseif k == "gain" and v ~= "" then
-      if hs.timer.secondsSinceEpoch() - state.gainSetAt > 1.0 then
-        state.gain = tonumber(v)
-      end
+      -- 只在启动同步时采纳文件里的增益；之后本地状态为准，
+      -- 防止 TotalMix 迟到的旧回送把刚切换的状态盖回去。
+      if state.gainSetAt == 0 then state.gain = tonumber(v) end
     elseif k == "bus" and v ~= "" then state.bus = v end
   end
   f:close()
