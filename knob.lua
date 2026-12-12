@@ -1,7 +1,8 @@
 -- knob.lua —— 狼蛛 F3298（带屏三模，F98 Pro 家族）旋钮全局控制 RME UCX（2026-12-12 改版）
 -- 旋转：任何前台软件下都只调 TotalMix 硬件输出 AN 1/2 推子（外置音箱）
--- 例外：Cubase 在前台时按住波浪号键（数字键左边 ` 键）再转旋钮
---       ＝左右方向键走 Cubase 时间线（播放头），松开恢复调音箱。
+-- 例外：Cubase 在前台时点一下波浪号键（数字键左边 ` 键）进入时间线模式，
+--       转旋钮＝小键盘加/减号走 Cubase 时间线；停转几秒自动恢复调音箱。
+--       （实测按住波浪号时旋钮信号进不了电脑，故用点按锁存、不用一直按住。）
 -- 按下：48V 常开，切换 Mic 2 增益 0/30 dB（即时开/关麦，屏幕显开/关）
 -- 通道：Hammerspoon 拦截旋钮的系统音量键信号，经 OSC(UDP 7001) 发给
 -- TotalMix FX；回送(9001)由 muse-exec/osc-state.py 小进程收包，状态写
@@ -165,18 +166,27 @@ local function frontIsCubase()
   local bid = app and app:bundleID() or ""
   return bid:sub(1, 20) == "com.steinberg.cubase" or bid:lower():find("cubase", 1, true) ~= nil
 end
+local TIMELINE_ARM_SEC = 5 -- 点波浪号后时间线模式保持秒数，每转一格续期
+local function timelineArmed()
+  return state.tildeHeld
+    or hs.timer.secondsSinceEpoch() < (state.timelineUntil or 0)
+end
 local function turnTimeline(dir)
-  local k = dir > 0 and "right" or "left"
-  hs.eventtap.event.newKeyEvent({}, k, true):post()
-  hs.eventtap.event.newKeyEvent({}, k, false):post()
-  knobLog("timeline " .. k)
+  local kc = dir > 0 and 69 or 78 -- 小键盘加号 / 减号（Cubase 时间线快捷键）
+  hs.eventtap.event.newKeyEvent({}, kc, true):post()
+  hs.eventtap.event.newKeyEvent({}, kc, false):post()
+  state.timelineUntil = hs.timer.secondsSinceEpoch() + TIMELINE_ARM_SEC
+  knobLog("timeline " .. (dir > 0 and "pad+" or "pad-"))
 end
 local function onTildeKey(event)
   if event:getKeyCode() ~= 50 then return false end
   local t = event:getType()
   if t == hs.eventtap.event.types.keyDown then
     if frontIsCubase() then
+      if not state.tildeHeld then hud("时间线模式 · 转旋钮") end
       state.tildeHeld = true
+      state.timelineUntil = hs.timer.secondsSinceEpoch() + TIMELINE_ARM_SEC
+      knobLog("tilde arm timeline")
       return true -- 吞掉，不让 ` 进 Cubase
     end
     return false
@@ -196,7 +206,10 @@ _G.KNOB_TILDE_TAP:start()
 local function onSystemKey(event)
   local sk = event:systemKey()
   if not sk or not sk.key then
-    knobLog("systemDefined raw subtype=" .. tostring(event:getProperty(hs.eventtap.event.properties.eventSubtype or 0)))
+    local p = hs.eventtap.event.properties
+    knobLog("systemDefined raw subtype=" .. tostring(p.eventSubtype and event:getProperty(p.eventSubtype))
+      .. " keycode=" .. tostring(event:getKeyCode())
+      .. " tildeHeld=" .. tostring(state.tildeHeld))
     return false
   end
   local k = sk.key
@@ -208,7 +221,7 @@ local function onSystemKey(event)
   end
   if sk.down then
     if (k == "SOUND_UP" or k == "SOUND_DOWN")
-        and state.tildeHeld and frontIsCubase() then
+        and timelineArmed() and frontIsCubase() then
       turnTimeline(k == "SOUND_UP" and 1 or -1)
     elseif k == "SOUND_UP" then turnVolume(1)
     elseif k == "SOUND_DOWN" then turnVolume(-1)
