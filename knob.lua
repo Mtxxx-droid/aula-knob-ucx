@@ -172,22 +172,29 @@ end
 local function timelineArmed()
   return state.timelineMode == true
 end
+local function releaseTimelineKey()
+  if state.timelineKeyHeld then
+    hs.eventtap.event.newKeyEvent({}, state.timelineKeyHeld, false):post()
+    state.timelineKeyHeld = nil
+  end
+  if state.timelineReleaseTimer then
+    state.timelineReleaseTimer:stop()
+    state.timelineReleaseTimer = nil
+  end
+end
 local function turnTimeline(dir)
   local kc = dir > 0 and 69 or 78 -- 小键盘加号 / 减号（Cubase 时间线快捷键）
-  -- 一下加/减号位移太小：一格连发多次，慢转小步定位、快转大步赶路。
-  local now = hs.timer.secondsSinceEpoch()
-  if now - (state.lastTimelineAt or 0) < 0.12 then
-    state.timelineStreak = math.min((state.timelineStreak or 0) + 1, 9)
-  else
-    state.timelineStreak = 0
-  end
-  state.lastTimelineAt = now
-  local repeats = 6 + state.timelineStreak * 2 -- 慢转 6 下/格，快转最高 24 下/格
-  for _ = 1, repeats do
+  -- Cubase 的加/减号是「按住才走」：一瞬间连发多下敲击会被它吃掉，
+  -- 轻转一两格就像没反应。改成替用户按住：转一格按住约 0.16 秒，
+  -- 连续转就一直按住连续走，停转自动松开。
+  if state.timelineKeyHeld ~= kc then
+    releaseTimelineKey()
     hs.eventtap.event.newKeyEvent({}, kc, true):post()
-    hs.eventtap.event.newKeyEvent({}, kc, false):post()
+    state.timelineKeyHeld = kc
   end
-  knobLog("timeline " .. (dir > 0 and "pad+" or "pad-") .. " x" .. repeats)
+  if state.timelineReleaseTimer then state.timelineReleaseTimer:stop() end
+  state.timelineReleaseTimer = hs.timer.doAfter(0.16, releaseTimelineKey)
+  knobLog("timeline hold " .. (dir > 0 and "pad+" or "pad-"))
 end
 local function onTildeKey(event)
   if event:getKeyCode() ~= 50 then return false end
@@ -201,6 +208,7 @@ local function onTildeKey(event)
       return true
     end
     state.timelineMode = not state.timelineMode
+    if not state.timelineMode then releaseTimelineKey() end
     state.tildeHeld = true
     hud(state.timelineMode and "时间线模式 开 · 转旋钮走时间线"
       or "时间线模式 关 · 旋钮调音箱")
